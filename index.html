@@ -194,10 +194,19 @@
       <div class="panel" style="margin-bottom:14px">
         <h3 class="section-title">Downloads by country <small>Where downloads work and where they fail (selected period)</small></h3>
         <div class="table-wrap">
-          <table><thead><tr><th>Country</th><th>Downloads</th><th>Success</th><th>Failed</th><th>Success rate</th></tr></thead><tbody id="countryRows"></tbody></table>
+          <table><thead><tr><th>Country</th><th>Downloads</th><th>Success</th><th>Failed</th><th>Success rate</th><th>Main reason for failures</th></tr></thead><tbody id="countryRows"></tbody></table>
         </div>
         <div class="sub" style="margin-top:10px">Country is the one saved for the phone. Phones with no country saved show as Unknown.</div>
       </div>
+
+      <div class="grid two" style="margin-bottom:14px">
+        <div class="panel"><h3 class="section-title">Why downloads fail <small>Failed downloads in this period</small></h3>
+          <div id="failReasonList" class="list"></div></div>
+        <div class="panel"><h3 class="section-title">Success rate by engine version <small>Find a bad engine update fast</small></h3>
+          <div class="table-wrap"><table style="min-width:0"><thead><tr><th>Engine version</th><th>Finished</th><th>Failed</th><th>Success</th></tr></thead><tbody id="engineRows"></tbody></table></div></div>
+      </div>
+      <div class="panel" style="margin-bottom:14px"><h3 class="section-title">Success rate by app version</h3>
+        <div class="table-wrap"><table style="min-width:0"><thead><tr><th>App version</th><th>Finished</th><th>Failed</th><th>Success</th></tr></thead><tbody id="appVerRows"></tbody></table></div></div>
 
       <div class="grid three">
         <div class="panel"><h3 class="section-title">Top countries</h3><div id="countryList" class="list"></div></div>
@@ -337,15 +346,20 @@
     }
     return all;
   }
+  let newColumns = true;   // false when the database does not have the new columns yet
   async function getAllDevices() {
     const all = [];
     const batch = 1000;
     for (let from=0; ; from+=batch) {
       const { data, error } = await sb.from("devices")
-        .select("user_id,manufacturer,model,android_version,app_version,country,first_seen,last_seen")
+        .select(newColumns ? "user_id,manufacturer,model,android_version,app_version,country,first_seen,last_seen,device_key,engine_version"
+                           : "user_id,manufacturer,model,android_version,app_version,country,first_seen,last_seen")
         .order("first_seen",{ascending:true}).order("last_seen",{ascending:true})
         .range(from, from+batch-1);
-      if (error) throw new Error("devices: " + error.message);
+      if (error) {
+        if (newColumns && /column/i.test(error.message)) { newColumns = false; return getAllDevices(); }
+        throw new Error("devices: " + error.message);
+      }
       all.push(...(data || []));
       if (!data || data.length < batch) break;
     }
@@ -359,7 +373,9 @@
       const b = bounds();
       const [d, dl, ev] = await Promise.all([
         getAllDevices(),
-        getAllRows("download_events", "source_domain,status,format,created_at,user_id", "created_at"),
+        getAllRows("download_events", newColumns ? "source_domain,status,format,created_at,user_id,reason,app_version,engine_version"
+                                                 : "source_domain,status,format,created_at,user_id", "created_at")
+          .catch(e => { if (/column/i.test(e.message)) { newColumns = false; return getAllRows("download_events", "source_domain,status,format,created_at,user_id", "created_at"); } throw e; }),
         getAllRows("app_events", "event_name,created_at,user_id", "created_at")
       ]);
       const cut = rows => { const cur=[], prev=[]; rows.forEach(x=>{ const t=+new Date(x.created_at); (b.s!==null && t<b.s ? prev : cur).push(x); }); return [cur,prev]; };
@@ -388,15 +404,29 @@
    * ORIGINAL first_seen date, so it is not counted as new.
    * It is an estimate, and the Total devices note says how many were merged.
    */
-  function mergeReinstalls(list) {
+  function mergeReinstalls(input) {
     const GAP = 30 * 86400000;
+    mergedCount = 0;
+    // Step 1: rows with the same device code are the SAME phone (certain, not an estimate).
+    const byKey = new Map(), list = [];
+    input.forEach(d => {
+      if (!d.device_key) { list.push(d); return; }
+      const cur = byKey.get(d.device_key);
+      if (!cur) { byKey.set(d.device_key, Object.assign({}, d)); return; }
+      const newer = +new Date(d.last_seen) > +new Date(cur.last_seen) ? d : cur;
+      const older = newer === d ? cur : d;
+      const merged = Object.assign({}, newer, { first_seen: +new Date(older.first_seen) < +new Date(newer.first_seen) ? older.first_seen : newer.first_seen });
+      byKey.set(d.device_key, merged);
+      mergedCount++;
+    });
+    byKey.forEach(v => list.push(v));
+    // Step 2: older rows without a code are matched by estimate (below).
     const fp = d => [d.manufacturer, d.model, d.android_version, d.country]
       .map(v => String(v || "").trim().toLowerCase()).join("|");
     const t = v => { const x = +new Date(v); return Number.isFinite(x) ? x : null; };
     const groups = new Map();
     list.forEach(d => { const k = fp(d); if (!groups.has(k)) groups.set(k, []); groups.get(k).push(d); });
     const out = [];
-    mergedCount = 0;
     groups.forEach(group => {
       if (group.length > 1) {
         const order = [...group].sort((a, b) => (t(a.first_seen) ?? 0) - (t(b.first_seen) ?? 0));
@@ -408,6 +438,8 @@
           let best = null, bestGap = Infinity;
           for (const o of group) {
             if (o === n) continue;
+            // two different device codes are two different phones, never merge them
+            if (n.device_key && o.device_key && n.device_key !== o.device_key) continue;
             const ol = t(o.last_seen);
             if (ol == null || ol > nf) continue;   // the old row must have stopped before this one appeared
             if (vcmp(n.app_version || "0", o.app_version || "0") <= 0) continue;  // and run an older version
@@ -457,8 +489,8 @@
     const countryCount = new Set(devices.map(x=>x.country).filter(Boolean)).size;
     $("totalDevices").textContent = devices.length.toLocaleString();
     $("totalDevices").nextElementSibling.textContent = mergedCount
-      ? "All devices · " + mergedCount + " re-registration" + (mergedCount === 1 ? "" : "s") + " after updates merged"
-      : "All registered devices";
+      ? "Real devices · " + rawDevices.length + " rows, " + mergedCount + " repeat registration" + (mergedCount === 1 ? "" : "s") + " merged"
+      : "Real devices (no repeats found)";
     $("activeDevices").textContent = activeDevices.toLocaleString();
     $("totalDownloads").textContent = downloads.length.toLocaleString();
     $("activeUsers").textContent = activeUsers.toLocaleString();
@@ -477,6 +509,9 @@
     renderList("eventList", countBy(events,x=>x.event_name));
     renderDailySummary();
     renderCountryDownloads();
+    renderFailureReasons();
+    renderRateTable("engineRows", x => x.engine_version);
+    renderRateTable("appVerRows", x => x.app_version);
     renderAdvanced(success,failed);
     drawDaily();
     drawResults(success,failed,downloads.length-success-failed);
@@ -801,23 +836,56 @@
     $("insights").innerHTML=I.join("");
   }
 
+  const REASON_NAMES = {
+    rate_limit:"Site limiting requests", blocked:"Site blocked the app (403)", login:"Needs a login",
+    unavailable:"Video unavailable or private", network:"Network problem", format:"Format not available",
+    storage:"Phone storage full", unsupported:"Link not supported", site_changed:"Site changed (page can't be read)",
+    not_a_file:"Link is a web page, not a file", refused:"Server refused the file", short_link:"Short link not opened",
+    other:"Other", unknown:"Reason not recorded (older app)"
+  };
+  const reasonName = r => REASON_NAMES[r || "unknown"] || r;
+
+  function renderFailureReasons(){
+    const failedRows = downloads.filter(x => isFailed(x.status));
+    renderList("failReasonList", countBy(failedRows, x => reasonName(x.reason)), 10);
+  }
+
+  // success rate for each value of a field (engine version, app version)
+  function renderRateTable(tbodyId, keyFn){
+    const m = new Map();
+    downloads.forEach(x => {
+      const k = safe(keyFn(x));
+      const r = m.get(k) || {s:0,f:0};
+      if (isSuccess(x.status)) r.s++; else if (isFailed(x.status)) r.f++;
+      m.set(k, r);
+    });
+    const rows = [...m].filter(([,r]) => r.s + r.f > 0).sort((a,b) => (b[1].s+b[1].f) - (a[1].s+a[1].f)).slice(0, 12);
+    $(tbodyId).innerHTML = rows.length ? rows.map(([k,r]) => {
+      const n = r.s + r.f, rate = r.s / n * 100;
+      const color = rate>=90 ? "var(--green)" : rate>=75 ? "var(--yellow)" : "var(--red)";
+      return `<tr><td>${escapeHtml(k === "Unknown" ? "Not recorded (older app)" : k)}</td><td>${n.toLocaleString()}</td><td>${r.f.toLocaleString()}</td><td style="color:${color}">${rate.toFixed(1)}%${n<5?" (low sample)":""}</td></tr>`;
+    }).join("") : '<tr><td colspan="4" class="empty">No data in this period</td></tr>';
+  }
+
   function renderCountryDownloads(){
     const countryOf=new Map();
     rawDevices.forEach(d=>{ if(d.user_id) countryOf.set(d.user_id, d.country || "Unknown"); });
     const m=new Map();
     downloads.forEach(x=>{
       const c=(x.user_id && countryOf.get(x.user_id)) || "Unknown";
-      const r=m.get(c)||{n:0,s:0,f:0};
+      const r=m.get(c)||{n:0,s:0,f:0,why:new Map()};
       r.n++;
-      if(isSuccess(x.status)) r.s++; else if(isFailed(x.status)) r.f++;
+      if(isSuccess(x.status)) r.s++;
+      else if(isFailed(x.status)) { r.f++; const w=reasonName(x.reason); r.why.set(w,(r.why.get(w)||0)+1); }
       m.set(c,r);
     });
     const rows=[...m].sort((a,b)=>b[1].n-a[1].n);
     $("countryRows").innerHTML=rows.length?rows.map(([c,r])=>{
       const known=r.s+r.f, rate=known?r.s/known*100:null;
       const color=rate==null?"#aaa":rate>=90?"var(--green)":rate>=75?"var(--yellow)":"var(--red)";
-      return `<tr><td>${escapeHtml(c)}</td><td>${r.n.toLocaleString()}</td><td>${r.s.toLocaleString()}</td><td>${r.f.toLocaleString()}</td><td style="color:${color}">${rate==null?"—":rate.toFixed(1)+"%"}${known&&known<5?" (low sample)":""}</td></tr>`;
-    }).join(""):'<tr><td colspan="5" class="empty">No downloads in this period</td></tr>';
+      const top=[...r.why].sort((a,b)=>b[1]-a[1])[0];
+      return `<tr><td>${escapeHtml(c)}</td><td>${r.n.toLocaleString()}</td><td>${r.s.toLocaleString()}</td><td>${r.f.toLocaleString()}</td><td style="color:${color}">${rate==null?"—":rate.toFixed(1)+"%"}${known&&known<5?" (low sample)":""}</td><td>${top?escapeHtml(top[0])+" ("+top[1]+")":"—"}</td></tr>`;
+    }).join(""):'<tr><td colspan="6" class="empty">No downloads in this period</td></tr>';
   }
 
   function renderDailySummary(){
