@@ -114,7 +114,7 @@
     <header>
       <div class="brand">
         <div class="logo">EVD</div>
-        <div><h1>EDGE VIDEO DOWNLOADER</h1><div class="sub">ADMIN ANALYTICS · <span id="lastUpdated">Not loaded</span></div></div>
+        <div><h1>EDGE VIDEO DOWNLOADER</h1><div class="sub">ADMIN ANALYTICS · <span id="lastUpdated">Not loaded</span> · <span id="liveNow" title="People who opened the app in the last 15 minutes">● 0 live</span></div></div>
       </div>
       <div class="actions">
         <select id="autoRefresh" onchange="setAuto(this.value)" aria-label="Auto refresh"><option value="0">Auto-refresh: off</option><option value="30">Every 30s</option><option value="60">Every 1 min</option><option value="300">Every 5 min</option></select>
@@ -259,6 +259,10 @@
   let selectedRange = "30";
   let customStart = null, customEnd = null;
   let devices = [], rawDevices = [], mergedCount = 0, downloads = [], events = [];
+  // Every anonymous ID -> one ID per real phone. A reinstall gives the app a new anonymous ID;
+  // this map joins those IDs back to the same person, so they are counted once everywhere.
+  let personOf = new Map();
+  const person = uid => personOf.get(uid) || uid;
   let currentPage = 1;
   const PAGE_SIZE = 20;
 
@@ -307,6 +311,36 @@
     $("loginView").classList.add("hidden");
     $("appView").classList.remove("hidden");
     await loadAnalytics();
+    startLive();
+  }
+
+  /*
+   * Live updates. The database announces every new app open, download and device the moment
+   * it happens (Supabase Realtime, only the admin account can receive it). A burst of events
+   * triggers ONE quiet refresh a few seconds later. "live" = people (not installs) who opened
+   * the app in the last 15 minutes.
+   */
+  let liveChannel = null, liveTimer = null;
+  function startLive() {
+    if (liveChannel) return;
+    const refreshSoon = () => {
+      clearTimeout(liveTimer);
+      liveTimer = setTimeout(() => { if (!$("appView").classList.contains("hidden")) loadAnalytics(true); }, 4000);
+    };
+    try {
+      liveChannel = sb.channel("evd-live");
+      ["app_events", "download_events", "devices"].forEach(table =>
+        liveChannel.on("postgres_changes", { event: "*", schema: "public", table }, refreshSoon));
+      liveChannel.subscribe();
+    } catch (e) { liveChannel = null; }   // live updates are a bonus; the page works without them
+    setInterval(updateLive, 30000);       // the 15 minute window moves on by itself
+  }
+  function updateLive() {
+    const el = $("liveNow");
+    if (!el) return;
+    const since = Date.now() - 15 * 60000;
+    const who = new Set(events.filter(x => isOpen(x) && x.user_id && +new Date(x.created_at) >= since).map(x => person(x.user_id)));
+    el.textContent = "● " + who.size + " live";
   }
   sb.auth.onAuthStateChange((_event, session) => {
     if (!session) {
@@ -352,7 +386,7 @@
     const batch = 1000;
     for (let from=0; ; from+=batch) {
       const { data, error } = await sb.from("devices")
-        .select(newColumns ? "user_id,manufacturer,model,android_version,app_version,country,first_seen,last_seen,device_key,engine_version"
+        .select(newColumns ? "user_id,manufacturer,model,android_version,app_version,country,first_seen,last_seen,device_key,engine_version,person_id"
                            : "user_id,manufacturer,model,android_version,app_version,country,first_seen,last_seen")
         .order("first_seen",{ascending:true}).order("last_seen",{ascending:true})
         .range(from, from+batch-1);
@@ -385,6 +419,7 @@
       [events, prevEvents] = cut(ev);
       downloads.sort((a,b)=>new Date(b.created_at)-new Date(a.created_at));
       renderDashboard();
+      updateLive();
       $("lastUpdated").textContent = "Updated " + new Date().toLocaleTimeString();
       $("dashboardContent").classList.remove("hidden");
     } catch (e) {
@@ -407,19 +442,23 @@
   function mergeReinstalls(input) {
     const GAP = 30 * 86400000;
     mergedCount = 0;
+    // each row remembers every anonymous ID that was merged into it
+    input = input.map(d => Object.assign({}, d, { _ids: [d.user_id] }));
     // Step 1: rows with the same device code are the SAME phone (certain, not an estimate).
     const byKey = new Map(), list = [];
+    const decided = [];   // rows the database already decided (person_id): never guessed again
     input.forEach(d => {
-      if (!d.device_key) { list.push(d); return; }
-      const cur = byKey.get(d.device_key);
-      if (!cur) { byKey.set(d.device_key, Object.assign({}, d)); return; }
+      const k = d.person_id || d.device_key;
+      if (!k) { list.push(d); return; }
+      const cur = byKey.get(k);
+      if (!cur) { byKey.set(k, Object.assign({}, d)); return; }
       const newer = +new Date(d.last_seen) > +new Date(cur.last_seen) ? d : cur;
       const older = newer === d ? cur : d;
-      const merged = Object.assign({}, newer, { first_seen: +new Date(older.first_seen) < +new Date(newer.first_seen) ? older.first_seen : newer.first_seen });
-      byKey.set(d.device_key, merged);
+      const merged = Object.assign({}, newer, { first_seen: +new Date(older.first_seen) < +new Date(newer.first_seen) ? older.first_seen : newer.first_seen, _ids: older._ids.concat(newer._ids) });
+      byKey.set(k, merged);
       mergedCount++;
     });
-    byKey.forEach(v => list.push(v));
+    byKey.forEach(v => (v.person_id ? decided : list).push(v));
     // Step 2: older rows without a code are matched by estimate (below).
     const fp = d => [d.manufacturer, d.model, d.android_version, d.country]
       .map(v => String(v || "").trim().toLowerCase()).join("|");
@@ -448,7 +487,7 @@
             if (gap < bestGap) { best = o; bestGap = gap; }
           }
           if (best) {
-            const merged = Object.assign({}, n, { first_seen: best.first_seen });
+            const merged = Object.assign({}, n, { first_seen: best.first_seen, _ids: best._ids.concat(n._ids) });
             group.splice(group.indexOf(n), 1);
             group[group.indexOf(best)] = merged;
             mergedCount++;
@@ -457,6 +496,10 @@
       }
       out.push(...group);
     });
+    out.push(...decided);
+    // one ID per person: the database person_id, then the device code, otherwise the oldest anonymous ID
+    personOf = new Map();
+    out.forEach(d => { const pid = d.person_id || d.device_key || d._ids[0]; d._ids.forEach(id => { if (id) personOf.set(id, pid); }); });
     return out;
   }
 
@@ -485,7 +528,7 @@
     const failed = downloads.filter(x=>isFailed(x.status)).length;
     const outcomes = success + failed;
     const activeDevices = devices.filter(x=>inSelectedPeriod(x.last_seen)).length;
-    const activeUsers = new Set(events.filter(x=>String(x.event_name).toLowerCase()==="app_open" && x.user_id).map(x=>x.user_id)).size;
+    const activeUsers = new Set(events.filter(x=>String(x.event_name).toLowerCase()==="app_open" && x.user_id).map(x=>person(x.user_id))).size;
     const countryCount = new Set(devices.map(x=>x.country).filter(Boolean)).size;
     $("totalDevices").textContent = devices.length.toLocaleString();
     $("totalDevices").nextElementSibling.textContent = mergedCount
@@ -639,7 +682,7 @@
       ["Failed downloads",failed],
       ["Other statuses",downloads.length-known],
       ["Success rate",known?(success/known*100).toFixed(1)+"%":"N/A"],
-      ["Active users (app_open)",new Set(events.filter(x=>String(x.event_name).toLowerCase()==="app_open"&&x.user_id).map(x=>x.user_id)).size],
+      ["Active users (app_open)",new Set(events.filter(x=>String(x.event_name).toLowerCase()==="app_open"&&x.user_id).map(x=>person(x.user_id))).size],
       [],
       ["Downloads by platform","Count"],
       ...countBy(downloads,x=>x.source_domain),
@@ -715,7 +758,7 @@
     return out;
   }
   function dailyTotals(keys){ const m={}; keys.forEach(k=>m[k]=0); downloads.forEach(x=>{const k=dayKey(x.created_at); if(k in m) m[k]++;}); return keys.map(k=>m[k]); }
-  function dauSeries(keys){ const m={}; keys.forEach(k=>m[k]=new Set()); events.forEach(x=>{ if(isOpen(x)&&x.user_id){const k=dayKey(x.created_at); if(k in m) m[k].add(x.user_id);} }); return keys.map(k=>m[k].size); }
+  function dauSeries(keys){ const m={}; keys.forEach(k=>m[k]=new Set()); events.forEach(x=>{ if(isOpen(x)&&x.user_id){const k=dayKey(x.created_at); if(k in m) m[k].add(person(x.user_id));} }); return keys.map(k=>m[k].size); }
 
   function drawStacked(id,keys,layers,line){
     const c=$(id), {ctx,w,h}=setupCanvas(c); ctx.clearRect(0,0,w,h); c._m=null;
@@ -777,8 +820,8 @@
   function renderAdvanced(s,f){
     const b=bounds(), hasPrev=b.s!==null, known=s+f, rate=pct(s,known);
     const ps=prevDownloads.filter(x=>isSuccess(x.status)).length, pf=prevDownloads.filter(x=>isFailed(x.status)).length, prate=pct(ps,ps+pf);
-    const au=new Set(events.filter(x=>isOpen(x)&&x.user_id).map(x=>x.user_id));
-    const pau=new Set(prevEvents.filter(x=>isOpen(x)&&x.user_id).map(x=>x.user_id));
+    const au=new Set(events.filter(x=>isOpen(x)&&x.user_id).map(x=>person(x.user_id)));
+    const pau=new Set(prevEvents.filter(x=>isOpen(x)&&x.user_id).map(x=>person(x.user_id)));
     const newDev=devices.filter(x=>inSelectedPeriod(x.first_seen)).length;
     const prevNew=hasPrev?devices.filter(x=>{const t=+new Date(x.first_seen);return t>=b.ps&&t<b.s;}).length:null;
     const keys=dayKeys(), n=keys.length||1, tot=dailyTotals(keys), dau=dauSeries(keys);
