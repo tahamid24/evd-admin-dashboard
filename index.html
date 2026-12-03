@@ -208,6 +208,25 @@
       <div class="panel" style="margin-bottom:14px"><h3 class="section-title">Success rate by app version</h3>
         <div class="table-wrap"><table style="min-width:0"><thead><tr><th>App version</th><th>Finished</th><th>Failed</th><th>Success</th></tr></thead><tbody id="appVerRows"></tbody></table></div></div>
 
+      <div class="panel" style="margin-bottom:14px" id="adoptPanel">
+        <h3 class="section-title">Version 1.8 adoption <small>Existing people who updated, and brand-new people</small></h3>
+        <div class="table-tools" style="margin-bottom:10px">
+          <label class="sub" for="releaseDate" style="margin:0">1.8 release date</label>
+          <input class="date-input" type="date" id="releaseDate" onchange="setReleaseDate(this.value)">
+        </div>
+        <div class="grid kpis" style="margin-bottom:10px">
+          <div class="panel kpi"><div class="kpi-label">People on 1.8</div><div class="kpi-value" id="ad18">—</div><div class="kpi-note">Everyone now on 1.8 or newer</div></div>
+          <div class="panel kpi"><div class="kpi-label">Updated</div><div class="kpi-value" id="adUpdated">—</div><div class="kpi-note">Were here before the release</div></div>
+          <div class="panel kpi"><div class="kpi-label">New on 1.8</div><div class="kpi-value" id="adNew">—</div><div class="kpi-note">First seen after the release</div></div>
+          <div class="panel kpi"><div class="kpi-label">Update rate</div><div class="kpi-value" id="adRate">—</div><div class="kpi-note" id="adRateNote">Existing people seen since release</div></div>
+        </div>
+        <div class="grid two">
+          <div><div class="sub" style="margin:6px 0 10px">New people per day on 1.8</div><div id="adNewDays" class="list"></div></div>
+          <div><div class="sub" style="margin:6px 0 10px">Still on an older version (seen since the release)</div><div id="adOld" class="list"></div></div>
+        </div>
+        <div class="sub" style="margin-top:10px">People are counted once: reinstalls and updates of the same phone are merged, so an update never shows up as a new person. An update keeps the same record, so "Updated" and "New" are told apart by when the person was first seen compared with the release date above (testers who used 1.8 before the release count as Updated or New by that rule too). Only phones that have opened the app after updating are counted.</div>
+      </div>
+
       <div class="grid three">
         <div class="panel"><h3 class="section-title">Top countries</h3><div id="countryList" class="list"></div></div>
         <div class="panel"><h3 class="section-title">Device models</h3><div id="modelList" class="list"></div></div>
@@ -557,6 +576,7 @@
     renderList("modelList", countBy(devices,x=>x.model));
     renderList("androidList", countBy(devices,x=>x.android_version));
     renderList("appVersionList", countBy(devices,x=>x.app_version));
+    try { renderAdoption(); } catch (e) { console.error(e); }
     renderList("manufacturerList", countBy(devices,x=>x.manufacturer));
     renderList("platformList", countBy(downloads,x=>x.source_domain));
     renderList("formatList", countBy(downloads,x=>x.format));
@@ -827,6 +847,39 @@
     return rows;
   }
   const vcmp=(a,b)=>{const x=String(a).split(/[.\-+]/),y=String(b).split(/[.\-+]/);for(let i=0;i<Math.max(x.length,y.length);i++){const d=(parseInt(x[i])||0)-(parseInt(y[i])||0);if(d)return d;}return 0;};
+
+
+  // ---- Version 1.8 adoption
+  const RELEASE_KEY = "evd_release_18";
+  function releaseDate() {
+    try { const v = localStorage.getItem(RELEASE_KEY); if (v) return v; } catch (e) {}
+    return "2026-12-03";
+  }
+  function setReleaseDate(v) {
+    try { if (v) localStorage.setItem(RELEASE_KEY, v); } catch (e) {}
+    renderAdoption();
+  }
+  function renderAdoption() {
+    const input = $("releaseDate");
+    if (!input) return;
+    const ds = releaseDate();
+    if (input.value !== ds) input.value = ds;
+    const cut = +new Date(ds + "T00:00:00");
+    const t = v => { const x = +new Date(v); return Number.isFinite(x) ? x : 0; };
+    const on18 = devices.filter(d => vcmp(d.app_version || "0", "1.8") >= 0);
+    const updated = on18.filter(d => t(d.first_seen) < cut);
+    const fresh = on18.filter(d => t(d.first_seen) >= cut);
+    // existing people who opened the app since the release: on 1.8 or still on an older version
+    const old = devices.filter(d => vcmp(d.app_version || "0", "1.8") < 0 && t(d.first_seen) < cut && t(d.last_seen) >= cut);
+    const seenExisting = updated.filter(d => t(d.last_seen) >= cut).length + old.length;
+    $("ad18").textContent = on18.length.toLocaleString();
+    $("adUpdated").textContent = updated.length.toLocaleString();
+    $("adNew").textContent = fresh.length.toLocaleString();
+    $("adRate").textContent = seenExisting ? (updated.filter(d => t(d.last_seen) >= cut).length / seenExisting * 100).toFixed(0) + "%" : "—";
+    $("adRateNote").textContent = seenExisting ? (updated.filter(d => t(d.last_seen) >= cut).length + " of " + seenExisting + " existing people seen since release") : "No existing people seen since the release yet";
+    renderList("adNewDays", countBy(fresh, d => new Date(d.first_seen).toLocaleDateString()), 14);
+    renderList("adOld", countBy(old, d => d.app_version), 10);
+  }
 
   function renderAdvanced(s,f){
     const b=bounds(), hasPrev=b.s!==null, known=s+f, rate=pct(s,known);
