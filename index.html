@@ -233,14 +233,14 @@
       <div class="panel table-panel">
         <h3 class="section-title">Recent downloads <small id="downloadCountLabel">0 records</small></h3>
         <div class="table-tools">
-          <input id="downloadSearch" placeholder="Search platform, format or status…" oninput="renderDownloads()">
+          <input id="downloadSearch" placeholder="Search platform, country, format or status…" oninput="renderDownloads()">
           <select id="platformFilter" onchange="renderDownloads()"><option value="">All platforms</option></select>
           <select id="statusFilter" onchange="renderDownloads()"><option value="">All statuses</option><option value="success">Success</option><option value="failed">Failed</option><option value="other">Other</option></select>
           <button class="btn secondary" onclick="exportCSV()">Export downloads CSV</button>
           <button class="btn secondary" onclick="exportSummaryReport()">Export analytics report</button>
         </div>
         <div class="table-wrap">
-          <table><thead><tr><th class="sortable" data-k="source_domain" onclick="sortBy('source_domain')">Platform / source</th><th class="sortable" data-k="format" onclick="sortBy('format')">Format</th><th class="sortable" data-k="status" onclick="sortBy('status')">Status</th><th class="sortable" data-k="created_at" onclick="sortBy('created_at')">Date ▼</th></tr></thead><tbody id="downloadRows"></tbody></table>
+          <table><thead><tr><th class="sortable" data-k="source_domain" onclick="sortBy('source_domain')">Platform / source</th><th class="sortable" data-k="country" onclick="sortBy('country')">Country</th><th class="sortable" data-k="format" onclick="sortBy('format')">Format</th><th class="sortable" data-k="status" onclick="sortBy('status')">Status</th><th class="sortable" data-k="created_at" onclick="sortBy('created_at')">Date ▼</th></tr></thead><tbody id="downloadRows"></tbody></table>
         </div>
         <div class="pagination"><span id="pageInfo">Page 1</span><div class="actions"><button class="chip" onclick="changePage(-1)">Previous</button><button class="chip" onclick="changePage(1)">Next</button></div></div>
       </div>
@@ -418,6 +418,8 @@
       [downloads, prevDownloads] = cut(dl);
       [events, prevEvents] = cut(ev);
       downloads.sort((a,b)=>new Date(b.created_at)-new Date(a.created_at));
+      const countryByUser = new Map(); d.forEach(r => { if (r.user_id) countryByUser.set(r.user_id, r.country); });
+      downloads.forEach(x => { x.country = countryName(countryByUser.get(x.user_id) || null); });
       renderDashboard();
       updateLive();
       $("lastUpdated").textContent = "Updated " + new Date().toLocaleTimeString();
@@ -642,7 +644,7 @@
     const platform=$("platformFilter").value;
     const status=$("statusFilter").value;
     return downloads.filter(x=>{
-      const text=[x.source_domain,x.format,x.status].map(safe).join(" ").toLowerCase();
+      const text=[x.source_domain,x.country,x.format,x.status].map(safe).join(" ").toLowerCase();
       return (!q||text.includes(q))&&(!platform||safe(x.source_domain)===platform)&&(!status||outcome(x.status)===status);
     });
   }
@@ -655,14 +657,14 @@
     $("pageInfo").textContent=`Page ${currentPage} of ${totalPages}`;
     $("downloadRows").innerHTML=page.length?page.map(x=>{
       const state=outcome(x.status);
-      return `<tr><td>${escapeHtml(safe(x.source_domain))}</td><td>${escapeHtml(safe(x.format))}</td><td><span class="status ${state}">${escapeHtml(safe(x.status))}</span></td><td>${escapeHtml(dateLabel(x.created_at))}</td></tr>`;
-    }).join(""):'<tr><td colspan="4" class="empty">No matching downloads</td></tr>';
+      return `<tr><td>${escapeHtml(safe(x.source_domain))}</td><td>${escapeHtml(safe(x.country))}</td><td>${escapeHtml(safe(x.format))}</td><td><span class="status ${state}">${escapeHtml(safe(x.status))}</span></td><td>${escapeHtml(dateLabel(x.created_at))}</td></tr>`;
+    }).join(""):'<tr><td colspan="5" class="empty">No matching downloads</td></tr>';
   }
   function changePage(delta) { currentPage+=delta;renderDownloads(); }
   function exportCSV() {
     const rows=filteredDownloads();
-    const header=["Platform/source","Format","Status","Created at"];
-    const lines=[header,...rows.map(x=>[x.source_domain,x.format,x.status,x.created_at])];
+    const header=["Platform/source","Country","Format","Status","Created at"];
+    const lines=[header,...rows.map(x=>[x.source_domain,x.country,x.format,x.status,x.created_at])];
     const csv=lines.map(row=>row.map(v=>'"'+String(v??"").replace(/"/g,'""')+'"').join(",")).join("\r\n");
     const blob=new Blob(["\ufeff"+csv],{type:"text/csv;charset=utf-8;"});
     const url=URL.createObjectURL(blob),a=document.createElement("a");
