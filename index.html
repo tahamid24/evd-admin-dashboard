@@ -196,7 +196,7 @@
         <div class="table-wrap">
           <table><thead><tr><th>Country</th><th>Downloads</th><th>Success</th><th>Failed</th><th>Success rate</th><th>Main reason for failures</th></tr></thead><tbody id="countryRows"></tbody></table>
         </div>
-        <div class="sub" style="margin-top:10px">Country is the one saved for the phone. Phones with no country saved show as Unknown.</div>
+        <div class="sub" style="margin-top:10px">Country is the mobile-network country when the phone sends it (1.8+), then the SIM country, then the internet-address guess (which a VPN can fool). Phones with no country saved show as Unknown.</div>
       </div>
 
       <div class="grid two" style="margin-bottom:14px">
@@ -378,6 +378,9 @@
       all.push(...(data || []));
       if (!data || data.length < batch) break;
     }
+    // Best country first: mobile network, then SIM card (both ignore VPNs), then the
+    // internet-address lookup that older app versions send.
+    all.forEach(d => { d.country = d.net_country || d.sim_country || d.country || null; });
     return all;
   }
   let newColumns = true;   // false when the database does not have the new columns yet
@@ -386,7 +389,7 @@
     const batch = 1000;
     for (let from=0; ; from+=batch) {
       const { data, error } = await sb.from("devices")
-        .select(newColumns ? "user_id,manufacturer,model,android_version,app_version,country,first_seen,last_seen,device_key,engine_version,person_id"
+        .select(newColumns ? "user_id,manufacturer,model,android_version,app_version,country,net_country,sim_country,first_seen,last_seen,device_key,engine_version,person_id"
                            : "user_id,manufacturer,model,android_version,app_version,country,first_seen,last_seen")
         .order("first_seen",{ascending:true}).order("last_seen",{ascending:true})
         .range(from, from+batch-1);
