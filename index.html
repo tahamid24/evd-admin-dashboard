@@ -503,6 +503,12 @@
     return out;
   }
 
+  // "QA" -> "Qatar" (the browser knows the names); falls back to the code
+  function countryName(code) {
+    if (!code) return "Unknown";
+    try { return new Intl.DisplayNames(["en"], { type: "region" }).of(String(code).toUpperCase()) || code; }
+    catch (e) { return code; }
+  }
   function countBy(rows, keyFn) {
     const map = new Map();
     rows.forEach(row => {
@@ -542,7 +548,7 @@
     $("successRate").textContent = outcomes ? Math.round(success/outcomes*100)+"%" : "—";
     $("countries").textContent = countryCount.toLocaleString();
 
-    renderList("countryList", countBy(devices,x=>x.country));
+    renderList("countryList", countBy(devices,x=>countryName(x.country)), 50);
     renderList("modelList", countBy(devices,x=>x.model));
     renderList("androidList", countBy(devices,x=>x.android_version));
     renderList("appVersionList", countBy(devices,x=>x.app_version));
@@ -927,7 +933,7 @@
       const known=r.s+r.f, rate=known?r.s/known*100:null;
       const color=rate==null?"#aaa":rate>=90?"var(--green)":rate>=75?"var(--yellow)":"var(--red)";
       const top=[...r.why].sort((a,b)=>b[1]-a[1])[0];
-      return `<tr><td>${escapeHtml(c)}</td><td>${r.n.toLocaleString()}</td><td>${r.s.toLocaleString()}</td><td>${r.f.toLocaleString()}</td><td style="color:${color}">${rate==null?"—":rate.toFixed(1)+"%"}${known&&known<5?" (low sample)":""}</td><td>${top?escapeHtml(top[0])+" ("+top[1]+")":"—"}</td></tr>`;
+      return `<tr><td>${escapeHtml(c==="Unknown"?c:countryName(c))}</td><td>${r.n.toLocaleString()}</td><td>${r.s.toLocaleString()}</td><td>${r.f.toLocaleString()}</td><td style="color:${color}">${rate==null?"—":rate.toFixed(1)+"%"}${known&&known<5?" (low sample)":""}</td><td>${top?escapeHtml(top[0])+" ("+top[1]+")":"—"}</td></tr>`;
     }).join(""):'<tr><td colspan="6" class="empty">No downloads in this period</td></tr>';
   }
 
